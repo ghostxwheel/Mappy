@@ -1,4 +1,4 @@
-name: Build
+name: Build and release
 
 on:
   push:
@@ -6,16 +6,19 @@ on:
       - ci/build
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: build-${{ github.ref }}
-  cancel-in-progress: true
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  build:
+  release:
     runs-on: windows-latest
     timeout-minutes: 15
+
+    env:
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}
 
     steps:
       - name: Checkout
@@ -35,12 +38,35 @@ jobs:
           Invoke-WebRequest -Uri https://goatcorp.github.io/dalamud-distrib/latest.zip -OutFile dalamud.zip
           Expand-Archive -Path dalamud.zip -DestinationPath "$env:AppData\XIVLauncher\addon\Hooks\dev" -Force
 
-      - name: Build
-        run: dotnet build Mappy/Mappy.csproj --configuration Release
+      - name: Set version
+        shell: pwsh
+        run: |
+          # Keep the plugin's version and use the run number as revision, so Dalamud offers every build as an update.
+          $base = [version]([xml](Get-Content Mappy/Mappy.csproj -Raw)).SelectSingleNode('//Version').InnerText
+          "VERSION=$($base.Major).$($base.Minor).$($base.Build).$env:GITHUB_RUN_NUMBER" >> $env:GITHUB_ENV
 
-      - name: Upload plugin
-        uses: actions/upload-artifact@v7
-        with:
-          name: Mappy
-          path: Mappy/bin/Release/Mappy/
-          if-no-files-found: error
+      - name: Build
+        shell: pwsh
+        run: dotnet build Mappy/Mappy.csproj --configuration Release "-p:Version=$env:VERSION" "-p:Name=Mappy (fog fix)" "-p:RepoUrl=$env:REPO_URL"
+
+      - name: Create plugin master
+        shell: pwsh
+        run: |
+          $manifest = Get-Content Mappy/bin/Release/MappyFogFix/MappyFogFix.json -Raw | ConvertFrom-Json -AsHashtable
+          if ($manifest.InternalName -ne 'MappyFogFix' -or $manifest.AssemblyVersion -ne $env:VERSION) {
+            throw "Unexpected manifest: $($manifest.InternalName) $($manifest.AssemblyVersion)"
+          }
+
+          $download = "$env:REPO_URL/releases/download/v$env:VERSION/latest.zip"
+          $manifest.DownloadLinkInstall = $download
+          $manifest.DownloadLinkUpdate = $download
+          $manifest.DownloadLinkTesting = $download
+          $manifest.LastUpdate = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+
+          ConvertTo-Json -InputObject @($manifest) -Depth 5 | Set-Content pluginmaster.json
+
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v$env:VERSION" Mappy/bin/Release/MappyFogFix/latest.zip pluginmaster.json --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --title "Mappy (fog fix) $env:VERSION" --notes "Unofficial Mappy build with the fog of war fix." --latest

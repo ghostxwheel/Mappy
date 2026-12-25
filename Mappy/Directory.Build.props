@@ -1,0 +1,6 @@
+<Project>
+    <!-- Dalamud hides custom repository plugins that share an internal name with an official one. -->
+    <PropertyGroup>
+        <AssemblyName>MappyFogFix</AssemblyName>
+    </PropertyGroup>
+</Project>
